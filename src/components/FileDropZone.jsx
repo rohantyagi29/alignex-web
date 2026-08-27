@@ -220,8 +220,8 @@ function CategoryDropZone({ category, files, onRemove, uploadProgress, activeFil
             <p className="font-semibold text-gray-800 text-[11px] leading-tight line-clamp-2">{category.label}</p>
             {rejected ? (
               <p className="text-[9px] text-red-500 mt-0.5 font-medium">STL files only</p>
-            ) : files.length > 0 ? (
-              <p className="text-[9px] text-primary font-medium mt-0.5">{files.length} file{files.length !== 1 ? 's' : ''}</p>
+            ) : isOver && files.length > 0 && category.id !== 'other' ? (
+              <p className="text-[9px] text-primary font-medium mt-0.5">Replaces current</p>
             ) : category.hint ? (
               <p className="text-[9px] text-gray-400 mt-0.5">{category.hint}</p>
             ) : null}
@@ -448,7 +448,12 @@ export default function FileDropZone({ value, onChange, uploadProgress }) {
         return
       }
     }
-    onChange(value.map((f) => f.id === active.id ? { ...f, category: targetCategory } : f))
+    // One file per slot (except "other" which is unlimited): evict any existing occupant back to the pool
+    onChange(value.map((f) => {
+      if (f.id === active.id) return { ...f, category: targetCategory }
+      if (targetCategory && targetCategory !== 'other' && f.category === targetCategory) return { ...f, category: null }
+      return f
+    }))
   }
 
   // Tap-to-assign: fires when a category card is clicked while a pool file is selected
@@ -461,7 +466,12 @@ export default function FileDropZone({ value, onChange, uploadProgress }) {
       setSelectedFileId(null)
       return
     }
-    onChange(value.map((f) => f.id === selectedFileId ? { ...f, category: catId } : f))
+    // One file per slot (except "other" which is unlimited): evict any existing occupant back to the pool
+    onChange(value.map((f) => {
+      if (f.id === selectedFileId) return { ...f, category: catId }
+      if (catId !== 'other' && f.category === catId) return { ...f, category: null }
+      return f
+    }))
     setSelectedFileId(null)
   }
 
