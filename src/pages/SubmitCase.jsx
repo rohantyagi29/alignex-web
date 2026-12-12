@@ -37,6 +37,67 @@ const MISSING_SCANS_TEXT =
   'Scan files (in STL format) have not been uploaded. Case will be kept on hold until the scan ' +
   'files/good quality rubber base impressions are received.'
 
+// ── STL thumbnail renderer ───────────────────────────────────────────────────
+function parseStlBinary(buffer) {
+  const view = new DataView(buffer)
+  const count = view.getUint32(80, true)
+  if (!count || 84 + count * 50 > buffer.byteLength) return null
+  const step = Math.ceil(count / 8000) // cap at ~8k triangles for speed
+  const tris = []
+  for (let i = 0; i < count; i += step) {
+    const o = 84 + i * 50
+    tris.push([
+      [view.getFloat32(o + 12, true), view.getFloat32(o + 16, true), view.getFloat32(o + 20, true)],
+      [view.getFloat32(o + 24, true), view.getFloat32(o + 28, true), view.getFloat32(o + 32, true)],
+      [view.getFloat32(o + 36, true), view.getFloat32(o + 40, true), view.getFloat32(o + 44, true)],
+    ])
+  }
+  return tris
+}
+
+async function renderStlToDataUrl(file, size = 200) {
+  try {
+    const tris = parseStlBinary(await file.arrayBuffer())
+    if (!tris?.length) return null
+    // Rotation: pitch -20°, yaw 40°
+    const cosX = Math.cos(-0.35), sinX = Math.sin(-0.35)
+    const cosY = Math.cos(0.70), sinY = Math.sin(0.70)
+    const rot = ([x, y, z]) => {
+      const y1 = y * cosX - z * sinX, z1 = y * sinX + z * cosX
+      return [x * cosY + z1 * sinY, y1, -x * sinY + z1 * cosY]
+    }
+    const rotTris = tris.map(v => v.map(rot))
+    let mnX = Infinity, mxX = -Infinity, mnY = Infinity, mxY = -Infinity
+    rotTris.forEach(v => v.forEach(([x, y]) => {
+      if (x < mnX) mnX = x; if (x > mxX) mxX = x
+      if (y < mnY) mnY = y; if (y > mxY) mxY = y
+    }))
+    const pad = 10
+    const sc = Math.min((size - 2 * pad) / (mxX - mnX || 1), (size - 2 * pad) / (mxY - mnY || 1))
+    const cx = (mnX + mxX) / 2, cy = (mnY + mxY) / 2
+    const proj = ([x, y]) => [size / 2 + (x - cx) * sc, size / 2 - (y - cy) * sc]
+    rotTris.sort((a, b) => (a[0][2] + a[1][2] + a[2][2]) - (b[0][2] + b[1][2] + b[2][2]))
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = size
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = '#edf2f7'; ctx.fillRect(0, 0, size, size)
+    const lx = 0.3 / 0.9, ly = 0.6 / 0.9, lz = 0.7 / 0.9 // normalised light dir
+    rotTris.forEach(([v0, v1, v2]) => {
+      const ex = v1[0]-v0[0], ey = v1[1]-v0[1], ez = v1[2]-v0[2]
+      const fx = v2[0]-v0[0], fy = v2[1]-v0[1], fz = v2[2]-v0[2]
+      const nx = ey*fz-ez*fy, ny = ez*fx-ex*fz, nz = ex*fy-ey*fx
+      const nl = Math.sqrt(nx*nx+ny*ny+nz*nz) || 1
+      const dot = Math.max(0, (nx/nl)*lx + (ny/nl)*ly + (nz/nl)*lz)
+      const v = Math.round((0.3 + 0.7 * dot) * 255)
+      ctx.fillStyle = `rgb(${Math.round(v*.78)},${Math.round(v*.88)},${v})`
+      ctx.beginPath()
+      ctx.moveTo(...proj(v0)); ctx.lineTo(...proj(v1)); ctx.lineTo(...proj(v2))
+      ctx.closePath(); ctx.fill()
+    })
+    return canvas.toDataURL('image/png')
+  } catch { return null }
+}
+
 // ── PDF Generator ───────────────────────────────────────────────────────────
 async function generatePDF({ submissionId, dentist, patient, files, notes, consentLog }) {
   // Fetch logo and encode as base64 data URL for embedding in jsPDF
@@ -47,6 +108,27 @@ async function generatePDF({ submissionId, dentist, patient, files, notes, conse
       reader.onload = () => resolve(reader.result)
       reader.readAsDataURL(blob)
     }))
+
+  // Pre-convert image files and render STL thumbnails for PDF embedding
+  const filesWithData = await Promise.all(
+    files.map(async (f) => {
+      if (!f.file) return f
+      if (f.type?.startsWith('image/')) {
+        const dataUrl = await new Promise((resolve) => {
+          const reader = new FileReader()
+          reader.onload = () => resolve(reader.result)
+          reader.onerror = () => resolve(null)
+          reader.readAsDataURL(f.file)
+        })
+        return { ...f, dataUrl }
+      }
+      if (f.name?.toLowerCase().endsWith('.stl')) {
+        const dataUrl = await renderStlToDataUrl(f.file)
+        return { ...f, dataUrl }
+      }
+      return f
+    })
+  )
 
   const doc = new jsPDF({ unit: 'mm', format: 'a4' })
   const W = 210, H = 297, L = 15, R = 195, CW = R - L
@@ -131,15 +213,33 @@ async function generatePDF({ submissionId, dentist, patient, files, notes, conse
   if (notes) kv('Notes:', notes)
 
   section('UPLOADED FILES')
-  if (!files.length) {
+  if (!filesWithData.length) {
     txt('No files uploaded.', L + 2, { sz: 8.5, rgb: [150, 150, 150] })
   } else {
     const grouped = {}
-    files.forEach(f => { const c = f.category || 'Untagged'; (grouped[c] = grouped[c] || []).push(f.name) })
-    Object.entries(grouped).forEach(([cat, names]) => {
-      need(5 + names.length * 4.5)
+    filesWithData.forEach(f => { const c = f.category || 'Untagged'; (grouped[c] = grouped[c] || []).push(f) })
+    const TW = 55, TH = 44, HGAP = 5, VGAP = 8
+    Object.entries(grouped).forEach(([cat, catFiles]) => {
+      gap(2)
       txt(cat, L + 2, { sz: 8.5, bold: true, rgb: [59, 130, 196] })
-      names.forEach(n => txt(`- ${n}`, L + 6, { sz: 8, rgb: [50, 50, 50] }))
+      const withThumb = catFiles.filter(f => f.dataUrl)
+      const noThumb   = catFiles.filter(f => !f.dataUrl)
+      for (let i = 0; i < withThumb.length; i += 3) {
+        const row = withThumb.slice(i, i + 3)
+        need(TH + VGAP + 2)
+        row.forEach((f, col) => {
+          const x = L + col * (TW + HGAP)
+          try {
+            const fmt = f.dataUrl.startsWith('data:image/png') ? 'PNG' : 'JPEG'
+            doc.addImage(f.dataUrl, fmt, x, y, TW, TH)
+            doc.setFontSize(6.5); doc.setFont('helvetica', 'normal'); doc.setTextColor(80, 80, 80)
+            const lbl = f.name.length > 24 ? f.name.slice(0, 22) + '…' : f.name
+            doc.text(lbl, x + TW / 2, y + TH + 3, { align: 'center' })
+          } catch {}
+        })
+        y += TH + VGAP
+      }
+      noThumb.forEach(f => txt(`- ${f.name}`, L + 6, { sz: 8, rgb: [50, 50, 50] }))
       gap(1)
     })
   }
