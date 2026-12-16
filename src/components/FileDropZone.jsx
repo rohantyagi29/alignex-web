@@ -4,6 +4,7 @@ import {
   DndContext,
   MouseSensor,
   TouchSensor,
+  pointerWithin,
   useSensor,
   useSensors,
   useDroppable,
@@ -539,7 +540,7 @@ export default function FileDropZone({ value, onChange, uploadProgress }) {
 
       {/* Categorization UI */}
       {value.length > 0 && (
-        <DndContext sensors={sensors} onDragStart={onDragStart} onDragEnd={onDragEnd}>
+        <DndContext sensors={sensors} collisionDetection={pointerWithin} onDragStart={onDragStart} onDragEnd={onDragEnd}>
           <div className="space-y-3">
             <p className="text-sm text-gray-500">
               {selectedFileId
