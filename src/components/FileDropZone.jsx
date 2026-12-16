@@ -2,7 +2,6 @@ import { useState, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import {
   DndContext,
-  DragOverlay,
   MouseSensor,
   TouchSensor,
   useSensor,
@@ -95,7 +94,7 @@ function Thumb({ file, progress, style, dragHandleProps, isDragging, isSelected,
     <div
       ref={nodeRef}
       {...dragHandleProps}
-      className={`relative w-16 h-16 rounded-lg overflow-hidden border-2 cursor-grab active:cursor-grabbing select-none flex-shrink-0 transition-all ${
+      className={`touch-manipulation relative w-16 h-16 rounded-lg overflow-hidden border-2 cursor-grab active:cursor-grabbing select-none flex-shrink-0 transition-all ${
         isDragging
           ? 'opacity-40'
           : isSelected
@@ -133,28 +132,44 @@ function Thumb({ file, progress, style, dragHandleProps, isDragging, isSelected,
 }
 
 function DraggableThumb({ file, progress, isSelected, onTap }) {
-  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: file.id })
+  const { attributes, listeners, setNodeRef, isDragging, transform } = useDraggable({ id: file.id })
   const tapStart = useRef(null)
 
+  const mergedListeners = {
+    ...attributes,
+    ...listeners,
+    onPointerDown: (e) => {
+      tapStart.current = Date.now()
+      listeners?.onPointerDown?.(e)
+    },
+    onPointerUp: () => {
+      const dt = tapStart.current !== null ? Date.now() - tapStart.current : Infinity
+      tapStart.current = null
+      if (dt < 190 && !isDragging) onTap?.(file.id)
+    },
+  }
+
+  // Apply the pointer-delta transform directly — avoids DragOverlay's
+  // getBoundingClientRect absolute-position approach which snaps to (0,0)
+  // when the page layout creates measurement issues.
+  const dragStyle = isDragging && transform ? {
+    transform: `translate3d(${transform.x}px, ${transform.y}px, 0) scale(1.05)`,
+    zIndex: 50,
+    boxShadow: '0 20px 40px rgba(0,0,0,0.25)',
+    transition: 'none',
+    opacity: 0.95,
+  } : undefined
+
   return (
-    <div
-      className="touch-manipulation"
-      onPointerDown={() => { tapStart.current = Date.now() }}
-      onPointerUp={() => {
-        const dt = tapStart.current !== null ? Date.now() - tapStart.current : Infinity
-        tapStart.current = null
-        if (dt < 190 && !isDragging) onTap?.(file.id)
-      }}
-    >
-      <Thumb
-        file={file}
-        progress={progress}
-        isDragging={isDragging}
-        isSelected={isSelected}
-        nodeRef={setNodeRef}
-        dragHandleProps={{ ...attributes, ...listeners }}
-      />
-    </div>
+    <Thumb
+      file={file}
+      progress={progress}
+      isDragging={isDragging}
+      isSelected={isSelected}
+      nodeRef={setNodeRef}
+      dragHandleProps={mergedListeners}
+      style={dragStyle}
+    />
   )
 }
 
@@ -568,16 +583,6 @@ export default function FileDropZone({ value, onChange, uploadProgress }) {
               </div>
             </div>
           </div>
-
-          <DragOverlay dropAnimation={null}>
-            {activeFile ? (
-              <Thumb
-                file={activeFile}
-                progress={uploadProgress?.[activeFile.id]}
-                style={{ opacity: 0.9, transform: 'scale(1.1)', boxShadow: '0 20px 40px rgba(0,0,0,0.2)' }}
-              />
-            ) : null}
-          </DragOverlay>
 
           <CategoryPickerSheet
             selectedFile={selectedFile}
